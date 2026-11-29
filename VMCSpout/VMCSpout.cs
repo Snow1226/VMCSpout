@@ -14,7 +14,7 @@ namespace VMCSpout
 {
     [VMCPlugin(
     Name: "VMC Spout",
-    Version: "0.3.0",
+    Version: "0.3.1",
     Author: "snow",
     Description: "Spout2 sender for VMC",
     AuthorURL: "https://twitter.com/snow_mil",
@@ -248,13 +248,20 @@ namespace VMCSpout
         {
             if (_settings.UseMirror)
             {
+                MirrorPlane mirror;
                 if (_mirrorObject == null)
                 {
                     _mirrorObject = GameObject.CreatePrimitive(PrimitiveType.Plane);
                     _mirrorMaterial = new Material(VMCSpoutStatic.shaders["Custom/MirrorPlane"]);
                     _mirrorObject.GetComponent<Renderer>().sharedMaterial = _mirrorMaterial;
                     _mirrorObject.layer = VMCSpoutStatic.AvatarLayer;
-                    var mirror = _mirrorObject.AddComponent<MirrorPlane>();
+                    mirror = _mirrorObject.AddComponent<MirrorPlane>();
+                    mirror.textureSize = _settings.MirrorResolution;
+                    mirror.reflectivity = _settings.MirrorIntensity;
+                }
+                else
+                {
+                    mirror = _mirrorObject.GetComponent<MirrorPlane>();
                     mirror.textureSize = _settings.MirrorResolution;
                     mirror.reflectivity = _settings.MirrorIntensity;
                 }
