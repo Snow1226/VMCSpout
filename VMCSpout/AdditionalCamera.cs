@@ -246,19 +246,13 @@ namespace VMCSpout
             memoryMapName = null;
             _cameraData = default(SpoutCameraData);
 
-            if(spoutSender != null)
+            VMCSpoutStatic.DetachOutput(addCamera, spoutSender);
+            if (spoutSender != null)
             {
-                spoutSender.enabled = false;
-                spoutSender.sourceTexture = null;
                 Destroy(spoutSender);
                 spoutSender = null;
             }
-
-            if (addCamera != null)
-            {
-                addCamera.targetTexture = null;
-                addCamera = null;
-            }
+            addCamera = null;
 
             if(renderTexture != null)
             {

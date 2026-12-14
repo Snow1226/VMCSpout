@@ -7,7 +7,7 @@ namespace VMCSpout
     {
         public LayerMask reflectLayers = 1 <<VMCSpoutStatic.AvatarLayer; // 反射に映すレイヤー
         public int textureSize = 512;        // 反射テクスチャの解像度
-        public float clipPlaneOffset = 0.07f;
+        public float clipPlaneOffset = 0f;  // クリップ面だけを鏡面からずらす距離
 
         private Dictionary<Camera, RenderTexture> _reflectionTextures = new Dictionary<Camera, RenderTexture>();
         private Camera _reflectionCamera;
@@ -38,7 +38,8 @@ namespace VMCSpout
 
                 UpdateCameraModes(cam, _reflectionCamera);
 
-                float d = -Vector3.Dot(normal, pos) - clipPlaneOffset;
+                // 鏡面上で実像と鏡像が一致するよう、反射の基準は常に実際の鏡面にする。
+                float d = -Vector3.Dot(normal, pos);
                 Vector4 reflectionPlane = new Vector4(normal.x, normal.y, normal.z, d);
 
                 Matrix4x4 reflection = Matrix4x4.zero;
@@ -52,10 +53,7 @@ namespace VMCSpout
                 _reflectionCamera.cullingMask = 1 << VMCSpoutStatic.AvatarLayer; // 反射対象のレイヤーのみ描画
                 _reflectionCamera.targetTexture = reflectionTexture;
 
-                // 鏡像反転によりカリング（表裏）が逆になるため一時的に反転
-                GL.invertCulling = true;
-                _reflectionCamera.Render();
-                GL.invertCulling = false;
+                RenderReflection();
 
                 // マテリアルに現在のカメラ用の反射テクスチャをセット
                 rend.sharedMaterial.SetFloat("_Reflectivity", reflectivity);
@@ -63,8 +61,28 @@ namespace VMCSpout
             }
             finally
             {
-                GL.invertCulling = false;
                 _insideRendering = false;
+            }
+        }
+
+        private void RenderReflection()
+        {
+            // 親カメラの描画中に反射カメラがシャドウマップを再描画するのを避ける。
+            // どちらもグローバル設定なので、同期描画の間だけ変更する。
+            var shadows = QualitySettings.shadows;
+            bool invertCulling = GL.invertCulling;
+            try
+            {
+                if (shadows != ShadowQuality.Disable)
+                    QualitySettings.shadows = ShadowQuality.Disable;
+                GL.invertCulling = !invertCulling;
+                _reflectionCamera.Render();
+            }
+            finally
+            {
+                GL.invertCulling = invertCulling;
+                if (shadows != ShadowQuality.Disable)
+                    QualitySettings.shadows = shadows;
             }
         }
 
@@ -72,14 +90,7 @@ namespace VMCSpout
         {
             if (!_reflectionTextures.TryGetValue(cam, out RenderTexture rt) || rt == null || rt.width != textureSize || rt.height != textureSize)
             {
-                if (rt != null)
-                {
-                    if (RenderTexture.active == rt)
-                        RenderTexture.active = null;
-
-                    rt.Release();
-                    SafeDestroy(rt);
-                }
+                ReleaseReflectionTexture(rt);
 
                 rt = new RenderTexture(textureSize, textureSize, 16);
                 rt.name = "__MirrorReflection_" + cam.GetInstanceID();
@@ -99,14 +110,7 @@ namespace VMCSpout
             {
                 if (pair.Key == null || pair.Value == null)
                 {
-                    if (pair.Value != null)
-                    {
-                        if (RenderTexture.active == pair.Value)
-                            RenderTexture.active = null;
-
-                        pair.Value.Release();
-                        SafeDestroy(pair.Value);
-                    }
+                    ReleaseReflectionTexture(pair.Value);
                     removeTargets.Add(pair.Key);
                 }
             }
@@ -172,19 +176,24 @@ namespace VMCSpout
             reflectionMat.m33 = 1F;
         }
 
+        private void ReleaseReflectionTexture(RenderTexture rt)
+        {
+            if (rt == null)
+                return;
+
+            if (_reflectionCamera != null && _reflectionCamera.targetTexture == rt)
+                _reflectionCamera.targetTexture = null;
+            if (RenderTexture.active == rt)
+                RenderTexture.active = null;
+
+            rt.Release();
+            SafeDestroy(rt);
+        }
+
         private void ReleaseResources()
         {
             foreach (var rt in _reflectionTextures.Values)
-            {
-                if (rt != null)
-                {
-                    if (RenderTexture.active == rt)
-                        RenderTexture.active = null;
-
-                    rt.Release();
-                    SafeDestroy(rt);
-                }
-            }
+                ReleaseReflectionTexture(rt);
             _reflectionTextures.Clear();
 
             if (_reflectionCamera != null)

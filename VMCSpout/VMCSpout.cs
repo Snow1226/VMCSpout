@@ -14,7 +14,7 @@ namespace VMCSpout
 {
     [VMCPlugin(
     Name: "VMC Spout",
-    Version: "0.3.1",
+    Version: "0.3.2",
     Author: "snow",
     Description: "Spout2 sender for VMC",
     AuthorURL: "https://twitter.com/snow_mil",
@@ -95,54 +95,8 @@ namespace VMCSpout
                 VMCEvents.OnModelLoaded -= OnModelLoaded;
                 VMCEvents.OnCameraChanged -= OnCameraChanged;
 
-                if (_spoutRoot != null)
-                {
-                    var additionalCameras = _spoutRoot.GetComponentsInChildren<AdditionalCamera>(true);
-                    foreach (var additionalCamera in additionalCameras)
-                    {
-                        if (additionalCamera == null) continue;
-
-                        if (additionalCamera.spoutSender != null)
-                        {
-                            additionalCamera.spoutSender.enabled = false;
-                            additionalCamera.spoutSender.sourceTexture = null;
-                        }
-
-                        if (additionalCamera.addCamera != null)
-                            additionalCamera.addCamera.targetTexture = null;
-                    }
-                }
-
-                if (_spoutSender != null)
-                {
-                    _spoutSender.enabled = false;
-                    _spoutSender.sourceTexture = null;
-                    Destroy(_spoutSender);
-                    _spoutSender = null;
-                }
-
-                if (_mainCamSpoutCamera != null)
-                {
-                    _mainCamSpoutCamera.targetTexture = null;
-                    SafeDestroy(_mainCamSpoutCamera.gameObject);
-                    _mainCamSpoutCamera = null;
-                }
-
-                if (_mainCamRenderTexture != null)
-                {
-                    if (RenderTexture.active == _mainCamRenderTexture)
-                        RenderTexture.active = null;
-
-                    _mainCamRenderTexture.Release();
-                    Destroy(_mainCamRenderTexture);
-                    _mainCamRenderTexture = null;
-                }
-
-                if (_spoutRoot != null)
-                {
-                    SafeDestroy(_spoutRoot);
-                    _spoutRoot = null;
-                }
+                ReleaseCameras();
+                ReleaseMainRenderTexture();
 
                 if (_spoutResources != null)
                 {
@@ -162,9 +116,7 @@ namespace VMCSpout
                     _mirrorMaterial = null;
                 }
 
-                _cameraCubes.Clear();
                 _currentCamera = null;
-                _thisScaleObject = null;
                 _syncObject = null;
                 _hipsObject = null;
             }
@@ -172,6 +124,42 @@ namespace VMCSpout
             {
                 Debug.LogException(ex);
             }
+        }
+
+        private void ReleaseCameras()
+        {
+            VMCSpoutStatic.DetachOutput(_mainCamSpoutCamera, _spoutSender);
+            if (_spoutRoot != null)
+            {
+                foreach (var camera in _spoutRoot.GetComponentsInChildren<AdditionalCamera>(true))
+                {
+                    if (camera != null)
+                        VMCSpoutStatic.DetachOutput(camera.addCamera, camera.spoutSender);
+                }
+
+                // Destroy が実行されるまで旧カメラが画面に描画しないようにする。
+                _spoutRoot.SetActive(false);
+                SafeDestroy(_spoutRoot);
+                _spoutRoot = null;
+            }
+
+            _mainCamSpoutCamera = null;
+            _spoutSender = null;
+            _thisScaleObject = null;
+            _cameraCubes.Clear();
+        }
+
+        private void ReleaseMainRenderTexture()
+        {
+            if (_mainCamRenderTexture == null)
+                return;
+
+            if (RenderTexture.active == _mainCamRenderTexture)
+                RenderTexture.active = null;
+
+            _mainCamRenderTexture.Release();
+            SafeDestroy(_mainCamRenderTexture);
+            _mainCamRenderTexture = null;
         }
 
         private static void SafeDestroy(UnityEngine.Object obj)
@@ -302,14 +290,10 @@ namespace VMCSpout
             if(_currentCamera == null || _currentCamera.gameObject.GetComponent<Camera>() == null)
                 return;
 
+            ReleaseCameras();
             if (_mainCamRenderTexture == null || _mainCamRenderTexture.width != _settings.MainCamOutputWidth || _mainCamRenderTexture.height != _settings.MainCamOutputHeight)
             {
-                if (_mainCamRenderTexture != null)
-                {
-                    _mainCamRenderTexture.Release();
-                    Destroy(_mainCamRenderTexture);
-                    _mainCamRenderTexture = null;
-                }
+                ReleaseMainRenderTexture();
 
                 _mainCamRenderTexture = new RenderTexture(_settings.MainCamOutputWidth, _settings.MainCamOutputHeight, 24)
                 {
@@ -319,8 +303,6 @@ namespace VMCSpout
                     enableRandomWrite = true
                 };
             }
-            if (_spoutRoot != null)
-                DestroyImmediate(_spoutRoot);
 
             _spoutRoot = new GameObject("VMCSpoutAdditionalCameras");
             _spoutRoot.transform.position = Vector3.zero;
@@ -369,7 +351,6 @@ namespace VMCSpout
 
             _spoutSender.sourceTexture = _mainCamRenderTexture;
 
-            _cameraCubes.Clear();
             foreach (CameraSetting cs in _settings.AdditionalCameras)
             {
                 var spCamera = Instantiate(_currentCamera);
