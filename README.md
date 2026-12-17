@@ -15,8 +15,9 @@ Windowsに起動を止められているため、
 **VirtualMotionCapture/Mods/VMCSpoutにあるVMCSpoutSettingWPF.exeを１回手動で起動してください。**
 
 ### Setting
+
+<img width="721" height="548" alt="image" src="https://github.com/user-attachments/assets/b5236fd3-f599-4069-928b-f76e60f6201a" />
   
-<img width="585" height="446" alt="image" src="https://github.com/user-attachments/assets/74abde0b-3dac-4a6a-88e1-0ac84c9bff0d" />
 
 Spout SenderはVMCの画面と同じ画各を「VMC Spout Main」  
 追加カメラを「VMC Spout *」（*は数字  
