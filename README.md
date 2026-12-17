@@ -39,6 +39,10 @@ Spout SenderはVMCの画面と同じ画各を「VMC Spout Main」
 | Follow Mirror Position | ミラーの中心がアバターに追従します。 |
 | Center Position | ミラーの中心位置を手動で入力します。BeatSaberのRoomSettingを弄っている場合はその数字を入れます。 |
 | Center Rotation | ミラーの向きをを手動で入力します。BeatSaberのRoomSettingを弄っている場合はその数字を入れます。 |
+| HMD Output | オンにするとHMD用Spoutを出力します。それなりに重くなります。 |
+| HMD Prediction | オンにするとHMD用Spoutの予測補正を行います。オフにするとHMDの動きへの追従が送れます。 |
+| HMD Resolution | 100%でHMD解像度を使用します。70%くらいでいいかもしれません。 |
+
 
 ## CameraPlus Setup
 <img width="388" height="446" alt="image" src="https://github.com/user-attachments/assets/9d71e5db-e89a-4273-b0ee-ffb06eb4a816" />

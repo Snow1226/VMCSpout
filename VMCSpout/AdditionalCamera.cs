@@ -26,7 +26,7 @@ namespace VMCSpout
 
         private MemoryMappedFile cameraDataMemoryMappedFile;
         private MemoryMappedViewAccessor cameraDataAccessor;
-        private byte[] cameraDataBuffer;
+        private readonly CameraDataReader reader = new CameraDataReader();
         private string memoryMapName;
         private float nextOpenAttemptTime;
 
@@ -59,6 +59,7 @@ namespace VMCSpout
             _cubeObject = this.transform.GetComponentInChildren<MeshRenderer>(true).gameObject;
 
             addCamera.enabled = false;
+            spoutSender.enabled = false;
             _cubeObject.SetActive(false);
             this.gameObject.SetActive(true);
         }
@@ -70,15 +71,13 @@ namespace VMCSpout
 
             if (!TryReadCameraData(out _cameraData))
             {
-                addCamera.enabled = false;
-                _cubeObject.SetActive(false);
+                SetOutput(false);
                 return;
             }
 
             if (_cameraData.Position == null || _cameraData.Position.Length < 3 || _cameraData.Rotation == null || _cameraData.Rotation.Length < 4) 
             {
-                addCamera.enabled = false;
-                _cubeObject.SetActive(false);
+                SetOutput(false);
                 return;
             }
 
@@ -95,20 +94,35 @@ namespace VMCSpout
                 || !IsValidFloat(_cameraData.Fov))
                 return;
 
-            if(string.IsNullOrEmpty(_cameraData.DataVersion))
+            bool active = string.IsNullOrEmpty(_cameraData.DataVersion) || _cameraData.CameraEnabled;
+            SetOutput(active);
+            if (!active)
+                return;
+
+            if (!transform.localPosition.Equals(pos))
+                transform.localPosition = pos;
+            if (!transform.localRotation.Equals(rot))
+                transform.localRotation = rot;
+            if (addCamera.fieldOfView != fov)
+                addCamera.fieldOfView = fov;
+        }
+
+        private void SetOutput(bool active)
+        {
+            if (addCamera.enabled == active && spoutSender.enabled == active)
+                return;
+            addCamera.enabled = active;
+            if (active)
             {
-                addCamera.enabled = true;
-                _cubeObject.SetActive(true);
+                addCamera.targetTexture = renderTexture;
+                spoutSender.sourceTexture = renderTexture;
+                spoutSender.enabled = true;
             }
             else
             {
-                addCamera.enabled = _cameraData.CameraEnabled;
-                _cubeObject.SetActive(_cameraData.CameraEnabled);
+                VMCSpoutStatic.DetachOutput(addCamera, spoutSender);
             }
-
-            this.gameObject.transform.localPosition = pos;
-            this.gameObject.transform.localRotation = rot;
-            this.addCamera.fieldOfView = fov;
+            _cubeObject.SetActive(active);
         }
 
         private bool TryReadCameraData(out SpoutCameraData cameraData)
@@ -122,17 +136,7 @@ namespace VMCSpout
 
             try
             {
-                EnsureBufferSize();
-                cameraDataAccessor.ReadArray(0, cameraDataBuffer, 0, cameraDataBuffer.Length);
-
-                var json = ReadJsonPayload();
-                if (string.IsNullOrWhiteSpace(json))
-                {
-                    return false;
-                }
-
-                cameraData = JsonConvert.DeserializeObject<SpoutCameraData>(json);
-                return true;
+                return reader.TryRead(cameraDataAccessor, out cameraData);
             }
             catch (IOException)
             {
@@ -142,10 +146,6 @@ namespace VMCSpout
             catch (ObjectDisposedException)
             {
                 ReleaseMemoryMap();
-                return false;
-            }
-            catch (JsonException)
-            {
                 return false;
             }
         }
@@ -163,7 +163,6 @@ namespace VMCSpout
             {
                 cameraDataMemoryMappedFile = MemoryMappedFile.OpenExisting(memoryMapName, MemoryMappedFileRights.Read);
                 cameraDataAccessor = cameraDataMemoryMappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-                cameraDataBuffer = null;
                 return true;
             }
             catch (FileNotFoundException)
@@ -173,45 +172,6 @@ namespace VMCSpout
             }
         }
 
-        private void EnsureBufferSize()
-        {
-            var capacity = checked((int)cameraDataAccessor.Capacity);
-            if (cameraDataBuffer == null || cameraDataBuffer.Length != capacity)
-            {
-                cameraDataBuffer = new byte[capacity];
-            }
-        }
-
-        private string ReadJsonPayload()
-        {
-            if (cameraDataBuffer == null || cameraDataBuffer.Length == 0)
-            {
-                return string.Empty;
-            }
-
-            if (cameraDataBuffer.Length > sizeof(int))
-            {
-                var length = BitConverter.ToInt32(cameraDataBuffer, 0);
-                if (length > 0 && length <= cameraDataBuffer.Length - sizeof(int))
-                {
-                    return Encoding.UTF8.GetString(cameraDataBuffer, sizeof(int), length);
-                }
-            }
-
-            var endIndex = Array.IndexOf(cameraDataBuffer, (byte)0);
-            if (endIndex < 0)
-            {
-                endIndex = cameraDataBuffer.Length;
-            }
-
-            if (endIndex == 0)
-            {
-                return string.Empty;
-            }
-
-            return Encoding.UTF8.GetString(cameraDataBuffer, 0, endIndex).Trim();
-        }
-
         private static bool IsValidFloat(float value)
         {
             return !float.IsNaN(value) && !float.IsInfinity(value);
@@ -219,12 +179,6 @@ namespace VMCSpout
 
         private void ReleaseMemoryMap()
         {
-            if (cameraDataBuffer != null)
-            {
-                Array.Clear(cameraDataBuffer, 0, cameraDataBuffer.Length);
-                cameraDataBuffer = null;
-            }
-
             if (cameraDataAccessor != null)
             {
                 cameraDataAccessor.Dispose();
@@ -265,6 +219,94 @@ namespace VMCSpout
             }
 
             _cubeObject = null;
+        }
+    }
+
+    internal sealed class CameraDataReader
+    {
+        private byte[] buffer = new byte[512];
+        private byte[] previous = new byte[512];
+        private int previousLength;
+        private SpoutCameraData cached;
+        private bool valid;
+
+        internal bool TryRead(MemoryMappedViewAccessor accessor, out SpoutCameraData data)
+        {
+            data = default(SpoutCameraData);
+            int capacity = checked((int)accessor.Capacity);
+            int count = accessor.ReadArray(0, buffer, 0, Math.Min(512, capacity));
+            int length = count >= 4 ? BitConverter.ToInt32(buffer, 0) : 0;
+            int offset = 0;
+            if (length > 0 && length <= capacity - 4)
+            {
+                offset = 4;
+                if (length + offset > count)
+                {
+                    EnsureSize(length + offset);
+                    accessor.ReadArray(count, buffer, count, length + offset - count);
+                }
+            }
+            else
+            {
+                // Legacy senders write null-terminated UTF-8 without a length prefix.
+                int start = 0;
+                while ((length = Array.IndexOf(buffer, (byte)0, start, count - start)) < 0)
+                {
+                    if (count == capacity)
+                    {
+                        length = count;
+                        break;
+                    }
+                    start = count;
+                    int next = count + Math.Min(count, capacity - count);
+                    EnsureSize(next);
+                    count += accessor.ReadArray(start, buffer, start, next - start);
+                }
+            }
+
+            if (length == 0)
+                return false;
+
+            if (!MatchesPrevious(offset, length))
+            {
+                if (previous.Length < length)
+                    previous = new byte[buffer.Length];
+                Buffer.BlockCopy(buffer, offset, previous, 0, length);
+                previousLength = length;
+                valid = false;
+                try
+                {
+                    var json = Encoding.UTF8.GetString(buffer, offset, length);
+                    if (!string.IsNullOrWhiteSpace(json))
+                    {
+                        cached = JsonConvert.DeserializeObject<SpoutCameraData>(json);
+                        valid = true;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // A concurrent write may leave an incomplete frame. Retry on change.
+                }
+            }
+
+            data = cached;
+            return valid;
+        }
+
+        private void EnsureSize(int size)
+        {
+            if (buffer.Length < size)
+                Array.Resize(ref buffer, size);
+        }
+
+        private bool MatchesPrevious(int offset, int length)
+        {
+            if (length != previousLength)
+                return false;
+            for (int i = 0; i < length; i++)
+                if (buffer[offset + i] != previous[i])
+                    return false;
+            return true;
         }
     }
 

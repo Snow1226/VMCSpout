@@ -12,29 +12,28 @@ namespace VMCSpout
         public Transform TargetTransform;
         public bool IsSync = true;
 
-        private Vector3 _targetPosition = Vector3.zero;
-        private void Update()
+        internal void ApplyScale()
         {
-            if (TargetTransform)
-            {
-                _targetPosition = TargetTransform.position;
-                if (IsSync)
-                {
-                    transform.position = TargetTransform.position;
-                    transform.rotation = TargetTransform.rotation;
-                    transform.localScale = TargetTransform.localScale;
-                }
-                else
-                {
-                    _targetPosition.x = TargetTransform.position.x / TargetTransform.localScale.x;
-                    _targetPosition.y = TargetTransform.position.y / TargetTransform.localScale.y;
-                    _targetPosition.z = TargetTransform.position.z / TargetTransform.localScale.z;
+            if (!TargetTransform)
+                return;
 
-                    transform.position = _targetPosition;
-                    transform.rotation = TargetTransform.rotation;
-                    transform.localScale = Vector3.one;
-                }
+            var position = TargetTransform.position;
+            var rotation = TargetTransform.rotation;
+            var scale = TargetTransform.localScale;
+            if (!IsSync)
+            {
+                if (scale.x == 0f || scale.y == 0f || scale.z == 0f)
+                    return;
+                position = new Vector3(position.x / scale.x, position.y / scale.y, position.z / scale.z);
+                scale = Vector3.one;
             }
+
+            // Avoid marking every child camera dirty when calibration is unchanged.
+            var root = transform;
+            if (!root.position.Equals(position) || !root.rotation.Equals(rotation))
+                root.SetPositionAndRotation(position, rotation);
+            if (!root.localScale.Equals(scale))
+                root.localScale = scale;
         }
     }
 }

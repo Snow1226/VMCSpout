@@ -37,6 +37,9 @@ namespace VMCSpoutSettingWPF
             SpoutDataGrid.ItemsSource = _cameraSettings;
 
             MainCameraSpoutNameTextBox.Text = _settings.MainCamSpoutName;
+            HmdResolution.Value = _settings.HmdResolutionPercent;
+            UseHmdCameraCheckBox.IsChecked = _settings.UseHmdCamera;
+            PredictionCheck.IsChecked = _settings.HmdPrediction;
             MainCameraHeightTextBox.Text = _settings.MainCamOutputHeight.ToString();
             MainCameraWidthTextBox.Text = _settings.MainCamOutputWidth.ToString();
 
@@ -57,6 +60,9 @@ namespace VMCSpoutSettingWPF
         private void ApplyButton_Click(object sender, RoutedEventArgs e)
         {
             _settings.MainCamSpoutName = MainCameraSpoutNameTextBox.Text;
+            _settings.HmdResolutionPercent = (int)HmdResolution.Value;
+            _settings.UseHmdCamera = UseHmdCameraCheckBox.IsChecked == true;
+            _settings.HmdPrediction = PredictionCheck.IsChecked == true;
             _settings.MainCamOutputWidth = int.Parse(MainCameraWidthTextBox.Text);
             _settings.MainCamOutputHeight = int.Parse(MainCameraHeightTextBox.Text);
 

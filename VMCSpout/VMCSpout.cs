@@ -6,15 +6,18 @@ using UnityEngine.UI;
 using VMC;
 using VMCMod;
 using Klak.Spout;
+using Valve.VR;
 using System.Reflection;
 using Newtonsoft.Json;
 using System;
 
 namespace VMCSpout
 {
+    extern alias VmcRuntime;
+
     [VMCPlugin(
     Name: "VMC Spout",
-    Version: "0.3.2",
+    Version: "0.4.0",
     Author: "snow",
     Description: "Spout2 sender for VMC",
     AuthorURL: "https://twitter.com/snow_mil",
@@ -27,6 +30,30 @@ namespace VMCSpout
 
         private RenderTexture _mainCamRenderTexture;
         private Camera _mainCamSpoutCamera;
+        private sealed class HmdView
+        {
+            public Camera Camera;
+            public RenderTexture Texture;
+            public Texture2D PoseStrip;
+            public readonly Color32[] PosePixels = new Color32[80];
+            public UnityEngine.Rendering.CommandBuffer Copy;
+            public Vector3 Position;
+            public Quaternion Rotation;
+        }
+
+        private readonly HmdView _left = new HmdView();
+        private readonly HmdView _right = new HmdView();
+        private GameObject _hmdRoot;
+        private RenderTexture _stereoTexture;
+        private SpoutSender _hmdSpoutSender;
+        private readonly TrackedDevicePose_t[] _headPose = new TrackedDevicePose_t[1];
+        private float _displayPeriod;
+        private float _vsyncToPhotons;
+        private float _nextHmdSearch;
+        private float _nextEyeRefresh;
+        private const float HmdNearClip = 0.08f;
+        private const string HmdSpoutName = "VMCSpoutHMD";
+        private bool _hmdNameValid;
 
         private VMCSpoutSetting _settings = new VMCSpoutSetting();
         private Camera _currentCamera;
@@ -37,7 +64,9 @@ namespace VMCSpout
         private List<GameObject> _cameraCubes = new List<GameObject>();
 
         private ScaleSync _thisScaleObject = null;
-        private GameObject _syncObject = null;
+        private Component _selfScaling;
+        private FieldInfo _scalingField;
+        private float _nextScalingSearch;
 
         private GameObject _hipsObject = null;
 
@@ -64,13 +93,289 @@ namespace VMCSpout
 
         private void LateUpdate()
         {
+            // Apply the current AvatarSelfScaling setting before positioning any cameras.
+            if (_thisScaleObject != null)
+                _thisScaleObject.ApplyScale();
+
             if (_currentCamera && _mainCamSpoutCamera != null)
             {
-                _mainCamSpoutCamera.fieldOfView = _currentCamera.fieldOfView;
-                _mainCamSpoutCamera.transform.localPosition = _currentCamera.transform.localPosition;
-                _mainCamSpoutCamera.transform.localRotation = _currentCamera.transform.localRotation;
+                var source = _currentCamera.transform;
+                var target = _mainCamSpoutCamera.transform;
+                if (_mainCamSpoutCamera.fieldOfView != _currentCamera.fieldOfView)
+                    _mainCamSpoutCamera.fieldOfView = _currentCamera.fieldOfView;
+                if (!target.localPosition.Equals(source.localPosition))
+                    target.localPosition = source.localPosition;
+                if (!target.localRotation.Equals(source.localRotation))
+                    target.localRotation = source.localRotation;
             }
 
+            UpdateHmdCamera();
+        }
+
+        private void UpdateHmdCamera()
+        {
+            if (!_settings.UseHmdCamera || !_hmdNameValid || _mainCamSpoutCamera == null ||
+                _spoutResources == null || Time.unscaledTime < _nextHmdSearch)
+                return;
+
+            var manager = VmcRuntime::VMC.TrackingPointManager.Instance;
+            var point = manager != null && manager.isActiveAndEnabled
+                ? manager.GetHmdTrackingPoint() : null;
+            var hmd = point?.TargetTransform;
+            if (hmd == null || !hmd.gameObject.activeInHierarchy ||
+                (point.TrackingWatcher != null && !point.TrackingWatcher.ok))
+            {
+                StopHmdOutput();
+                _nextHmdSearch = Time.unscaledTime + 0.5f;
+                return;
+            }
+
+            if (_hmdRoot == null || !_hmdRoot.activeSelf || Time.unscaledTime >= _nextEyeRefresh)
+            {
+                if (!TryRefreshStereo())
+                {
+                    StopHmdOutput();
+                    _nextHmdSearch = Time.unscaledTime + 0.5f;
+                    return;
+                }
+                _nextEyeRefresh = Time.unscaledTime + 0.5f;
+            }
+
+            GetHeadPose(hmd, out var position, out var rotation);
+            UpdateEyePose(_left, hmd, position, rotation);
+            UpdateEyePose(_right, hmd, position, rotation);
+            if (!_hmdRoot.activeSelf)
+            {
+                _left.Camera.targetTexture = _left.Texture;
+                _right.Camera.targetTexture = _right.Texture;
+                _hmdSpoutSender.sourceTexture = _stereoTexture;
+                _hmdSpoutSender.enabled = true;
+                _hmdRoot.SetActive(true);
+            }
+        }
+
+        private void RefreshDisplayTiming(CVRSystem vr)
+        {
+            const uint index = OpenVR.k_unTrackedDeviceIndex_Hmd;
+            var error = ETrackedPropertyError.TrackedProp_Success;
+            float hz = vr.GetFloatTrackedDeviceProperty(index,
+                ETrackedDeviceProperty.Prop_DisplayFrequency_Float, ref error);
+            _displayPeriod = error == ETrackedPropertyError.TrackedProp_Success && hz > 0f ? 1f / hz : 0f;
+            float delay = vr.GetFloatTrackedDeviceProperty(index,
+                ETrackedDeviceProperty.Prop_SecondsFromVsyncToPhotons_Float, ref error);
+            _vsyncToPhotons = error == ETrackedPropertyError.TrackedProp_Success && delay >= 0f ? delay : 0f;
+        }
+
+        private float PredictionSeconds(CVRSystem vr)
+        {
+            if (!_settings.HmdPrediction)
+                return 0f;
+            float elapsed = 0f;
+            ulong frame = 0;
+            float remaining = _displayPeriod;
+            if (_displayPeriod > 0f && vr.GetTimeSinceLastVsync(ref elapsed, ref frame) &&
+                elapsed >= 0f && elapsed < _displayPeriod)
+                remaining -= elapsed;
+            return Mathf.Clamp(remaining + _vsyncToPhotons, 0f, 0.1f);
+        }
+
+        private bool ReadHeadPose(CVRSystem vr, float seconds)
+        {
+            vr.GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin.TrackingUniverseStanding, seconds, _headPose);
+            var pose = _headPose[0];
+            return pose.bDeviceIsConnected && pose.bPoseIsValid && pose.eTrackingResult == ETrackingResult.Running_OK;
+        }
+
+        private void GetHeadPose(Transform hmd, out Vector3 position, out Quaternion rotation)
+        {
+            var vr = OpenVR.System;
+            if (vr != null)
+            {
+                float seconds = PredictionSeconds(vr);
+                if (ReadHeadPose(vr, seconds) || (seconds > 0f && ReadHeadPose(vr, 0f)))
+                {
+                    var m = _headPose[0].mDeviceToAbsoluteTracking;
+                    position = new Vector3(m.m3, m.m7, -m.m11);
+                    rotation = Quaternion.LookRotation(new Vector3(-m.m2, -m.m6, m.m10),
+                        new Vector3(m.m1, m.m5, -m.m9));
+                    return;
+                }
+            }
+            position = hmd.localPosition;
+            rotation = hmd.localRotation;
+        }
+
+        private static void WritePoseWord(Color32[] pixels, int start, int word)
+        {
+            for (int bit = 0; bit < 16; bit++)
+            {
+                byte value = (byte)(((word >> bit) & 1) * 255);
+                pixels[start + bit] = new Color32(value, value, value, 0);
+            }
+        }
+
+        private static void WriteEyeRotation(HmdView view, Quaternion rotation)
+        {
+            if (view.PoseStrip == null)
+                return;
+            // In-band metadata cannot get ahead of or lag behind the shared image.
+            WritePoseWord(view.PosePixels, 0, 0xA6D3);
+            for (int i = 0; i < 4; i++)
+                WritePoseWord(view.PosePixels, 16 * (i + 1),
+                    Mathf.RoundToInt(Mathf.Clamp01(rotation[i] * 0.5f + 0.5f) * 65535f));
+            view.PoseStrip.SetPixels32(view.PosePixels);
+            view.PoseStrip.Apply(false, false);
+        }
+
+        private void UpdateEyePose(HmdView view, Transform hmd, Vector3 position, Quaternion rotation)
+        {
+            WriteEyeRotation(view, rotation * view.Rotation);
+            // VMC stores standing-space poses under the calibrated tracking parent.
+            // Replace only the local head pose, never mutate the avatar's tracking point.
+            var parent = hmd.parent;
+            var localEye = position + rotation * Vector3.Scale(hmd.localScale, view.Position);
+            var eyeWorld = parent != null ? parent.TransformPoint(localEye) : localEye;
+            var eyeRotation = (parent != null ? parent.rotation * rotation : rotation) * view.Rotation;
+            var cameraTransform = view.Camera.transform;
+            var trackerRoot = _thisScaleObject != null ? _thisScaleObject.TargetTransform : null;
+            if (trackerRoot != null)
+            {
+                // Express the complete eye pose in tracker space so ScaleSync applies
+                // the same correction to the head position and the eye offset.
+                cameraTransform.localPosition = trackerRoot.InverseTransformPoint(eyeWorld);
+                cameraTransform.localRotation = Quaternion.Inverse(trackerRoot.rotation) * eyeRotation;
+            }
+            else
+            {
+                cameraTransform.SetPositionAndRotation(eyeWorld, eyeRotation);
+            }
+        }
+
+        private void StopHmdOutput()
+        {
+            if (_hmdRoot == null || !_hmdRoot.activeSelf)
+                return;
+
+            VMCSpoutStatic.DetachOutput(_left.Camera, _hmdSpoutSender);
+            VMCSpoutStatic.DetachOutput(_right.Camera, null);
+            _hmdRoot.SetActive(false);
+        }
+
+        private bool TryRefreshStereo()
+        {
+            var vr = OpenVR.System;
+            if (vr == null || !vr.IsTrackedDeviceConnected(OpenVR.k_unTrackedDeviceIndex_Hmd))
+                return false;
+
+            RefreshDisplayTiming(vr);
+            uint width = 0, height = 0;
+            vr.GetRecommendedRenderTargetSize(ref width, ref height);
+            uint scale = (uint)Mathf.Clamp(_settings.HmdResolutionPercent, 50, 100);
+            width = width * scale / 100;
+            height = height * scale / 100;
+            if (width == 0 || height == 0 || width > SystemInfo.maxTextureSize / 2 || height > SystemInfo.maxTextureSize)
+                return false;
+
+            if (_hmdRoot == null)
+                CreateHmdCameras();
+
+            float aspect = (float)width / height;
+            if (!ConfigureEye(vr, EVREye.Eye_Left, _left, aspect) ||
+                !ConfigureEye(vr, EVREye.Eye_Right, _right, aspect))
+                return false;
+
+            if (_stereoTexture == null || _stereoTexture.width != width * 2 || _stereoTexture.height != height)
+            {
+                StopHmdOutput();
+                ReleaseHmdTextures();
+                var descriptor = _mainCamRenderTexture.descriptor;
+                descriptor.width = (int)width;
+                descriptor.height = (int)height;
+                descriptor.enableRandomWrite = false;
+                descriptor.useDynamicScale = false;
+                _left.Texture = new RenderTexture(descriptor);
+                _right.Texture = new RenderTexture(descriptor);
+                descriptor.width *= 2;
+                descriptor.depthBufferBits = 0;
+                _stereoTexture = new RenderTexture(descriptor);
+                if (!_stereoTexture.Create() || !_left.Texture.Create() || !_right.Texture.Create())
+                {
+                    ReleaseHmdTextures();
+                    return false;
+                }
+                AttachEyeCopy(_left, 0);
+                AttachEyeCopy(_right, (int)width);
+            }
+            return true;
+        }
+
+        private void AttachEyeCopy(HmdView view, int offset)
+        {
+            // Each camera copies only its own render target into its half of the SBS frame.
+            view.Copy = new UnityEngine.Rendering.CommandBuffer { name = "VMCSpoutHMD SBS" };
+            view.Copy.CopyTexture(view.Texture, 0, 0, 0, 0, view.Texture.width, view.Texture.height,
+                _stereoTexture, 0, 0, offset, 0);
+            if (view.Texture.width >= view.PosePixels.Length)
+            {
+                view.PoseStrip = new Texture2D(view.PosePixels.Length, 1, _stereoTexture.graphicsFormat,
+                    UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
+                view.Copy.CopyTexture(view.PoseStrip, 0, 0, 0, 0, view.PosePixels.Length, 1,
+                    _stereoTexture, 0, 0, offset, 0);
+            }
+            view.Camera.AddCommandBuffer(UnityEngine.Rendering.CameraEvent.AfterEverything, view.Copy);
+        }
+
+        private bool ConfigureEye(CVRSystem vr, EVREye side, HmdView view, float aspect)
+        {
+            float far = _mainCamSpoutCamera.farClipPlane;
+            var p = vr.GetProjectionMatrix(side, HmdNearClip, far);
+            var eye = vr.GetEyeToHeadTransform(side);
+            if (!(p.m0 > 0 && p.m5 > 0 && eye.m10 > 0))
+                return false;
+
+            // OpenVR and Unity camera space both look down -Z. Keep Unity's depth
+            // convention while copying the asymmetric horizontal and vertical projection.
+            float verticalFov = (Mathf.Atan((1f + p.m6) / p.m5) +
+                Mathf.Atan((1f - p.m6) / p.m5)) * Mathf.Rad2Deg;
+            var projection = Matrix4x4.Perspective(verticalFov, aspect, HmdNearClip, far);
+            projection.SetRow(0, new Vector4(p.m0, p.m1, p.m2, p.m3));
+            projection.SetRow(1, new Vector4(p.m4, p.m5, p.m6, p.m7));
+
+            // Convert the eye-to-head pose to Unity local coordinates (flip Z on both axes).
+            view.Position = new Vector3(eye.m3, eye.m7, -eye.m11);
+            view.Rotation = Quaternion.LookRotation(new Vector3(-eye.m2, -eye.m6, eye.m10),
+                new Vector3(eye.m1, eye.m5, -eye.m9));
+
+            view.Camera.aspect = aspect;
+            view.Camera.fieldOfView = verticalFov;
+            view.Camera.projectionMatrix = projection;
+            return true;
+        }
+
+        private void CreateHmdCameras()
+        {
+            _hmdRoot = new GameObject("VMCSpoutHMD");
+            _hmdRoot.SetActive(false);
+            _hmdRoot.transform.SetParent(_spoutRoot.transform, false);
+            _left.Camera = CreateEyeCamera("Left");
+            _right.Camera = CreateEyeCamera("Right");
+            _hmdSpoutSender = _hmdRoot.AddComponent<SpoutSender>();
+            _hmdSpoutSender.SetResources(_spoutResources);
+            _hmdSpoutSender.spoutName = HmdSpoutName;
+            _hmdSpoutSender.keepAlpha = true;
+            _hmdSpoutSender.captureMethod = CaptureMethod.Texture;
+        }
+
+        private Camera CreateEyeCamera(string name)
+        {
+            var obj = new GameObject(name);
+            obj.transform.SetParent(_hmdRoot.transform, false);
+            var camera = obj.AddComponent<Camera>();
+            camera.CopyFrom(_mainCamSpoutCamera);
+            camera.targetTexture = null;
+            camera.nearClipPlane = HmdNearClip;
+            camera.enabled = true;
+            return camera;
         }
 
         private void OnDestroy()
@@ -117,7 +422,8 @@ namespace VMCSpout
                 }
 
                 _currentCamera = null;
-                _syncObject = null;
+                _selfScaling = null;
+                _scalingField = null;
                 _hipsObject = null;
             }
             catch (Exception ex)
@@ -126,8 +432,47 @@ namespace VMCSpout
             }
         }
 
+        private static void ReleaseEyeTarget(HmdView view)
+        {
+            if (view.Copy != null)
+            {
+                if (view.Camera != null)
+                    view.Camera.RemoveCommandBuffer(UnityEngine.Rendering.CameraEvent.AfterEverything, view.Copy);
+                view.Copy.Release();
+                view.Copy = null;
+            }
+            ReleaseTexture(ref view.Texture);
+            SafeDestroy(view.PoseStrip);
+            view.PoseStrip = null;
+        }
+
+        private static void ReleaseTexture(ref RenderTexture texture)
+        {
+            if (texture == null)
+                return;
+            if (RenderTexture.active == texture)
+                RenderTexture.active = null;
+            texture.Release();
+            SafeDestroy(texture);
+            texture = null;
+        }
+
+        private void ReleaseHmdTextures()
+        {
+            ReleaseEyeTarget(_left);
+            ReleaseEyeTarget(_right);
+            ReleaseTexture(ref _stereoTexture);
+        }
+
         private void ReleaseCameras()
         {
+            StopHmdOutput();
+            ReleaseHmdTextures();
+            _left.Camera = null;
+            _right.Camera = null;
+            _hmdRoot = null;
+            _hmdSpoutSender = null;
+            _nextHmdSearch = 0f;
             VMCSpoutStatic.DetachOutput(_mainCamSpoutCamera, _spoutSender);
             if (_spoutRoot != null)
             {
@@ -182,27 +527,19 @@ namespace VMCSpout
                     cube.GetComponent<MeshRenderer>().enabled = _displayCamCube;
             }
 
-            if (_syncObject == null)
-                _syncObject = GameObject.Find("AvatarSelfScaling");
-            else
+            if (_thisScaleObject == null)
+                return;
+            if (_selfScaling == null && Time.unscaledTime >= _nextScalingSearch)
             {
-                var sync = _syncObject.GetComponent("SelfScaling");
-                if (sync != null && _thisScaleObject != null)
-                {
-                    FieldInfo info = sync.GetType().GetField("AvatarSelfScaling", BindingFlags.Public | BindingFlags.Instance);
-                    if (info == null)
-                        return;
-
-                    var result = (bool)info.GetValue(sync);
-                    if(result == _thisScaleObject.IsSync)
-                    {
-                        Debug.Log("Change Sync");
-                        if(_thisScaleObject != null)        
-                            _thisScaleObject.IsSync = !result;
-                    }
-                }
-
+                _nextScalingSearch = Time.unscaledTime + 0.5f;
+                var obj = GameObject.Find("AvatarSelfScaling");
+                _selfScaling = obj != null ? obj.GetComponent("SelfScaling") : null;
+                _scalingField = _selfScaling != null
+                    ? _selfScaling.GetType().GetField("AvatarSelfScaling", BindingFlags.Public | BindingFlags.Instance)
+                    : null;
             }
+            _thisScaleObject.IsSync = !(_selfScaling != null && _selfScaling.gameObject.activeInHierarchy &&
+                _scalingField?.GetValue(_selfScaling) is bool scaling && scaling);
         }
 
         private void LoadSetting()
@@ -287,10 +624,10 @@ namespace VMCSpout
 
         private void SpoutCameraInitialize()
         {
+            ReleaseCameras();
             if(_currentCamera == null || _currentCamera.gameObject.GetComponent<Camera>() == null)
                 return;
 
-            ReleaseCameras();
             if (_mainCamRenderTexture == null || _mainCamRenderTexture.width != _settings.MainCamOutputWidth || _mainCamRenderTexture.height != _settings.MainCamOutputHeight)
             {
                 ReleaseMainRenderTexture();
@@ -319,12 +656,6 @@ namespace VMCSpout
 
             _mainCamSpoutCamera.Reset();
 
-            string complist = "Spout Camera Main :";
-            Component[] components = _mainCamSpoutCamera.GetComponents<Component>();
-            foreach (var component in components)
-                complist = complist + ", " + component.GetType().Name;
-             Debug.Log(complist);
-
             _mainCamSpoutCamera.transform.SetParent(_spoutRoot.transform);
             _mainCamSpoutCamera.transform.localPosition = Vector3.zero;
             _mainCamSpoutCamera.transform.localRotation = Quaternion.identity;
@@ -351,6 +682,13 @@ namespace VMCSpout
 
             _spoutSender.sourceTexture = _mainCamRenderTexture;
 
+            _hmdNameValid = !string.Equals(HmdSpoutName, _settings.MainCamSpoutName, StringComparison.OrdinalIgnoreCase) &&
+                !_settings.AdditionalCameras.Any(c => string.Equals(HmdSpoutName, c.SpoutName, StringComparison.OrdinalIgnoreCase));
+            if (_settings.UseHmdCamera && !_hmdNameValid)
+            {
+                Debug.LogWarning($"VMC Spout: HMD output disabled. Rename the other camera using {HmdSpoutName}.");
+            }
+
             foreach (CameraSetting cs in _settings.AdditionalCameras)
             {
                 var spCamera = Instantiate(_currentCamera);
@@ -360,13 +698,6 @@ namespace VMCSpout
                 DestroyImmediate(spCamera.GetComponent("VirtualCamera"));
 
                 spCamera.Reset();
-
-                string complist2 = "Spout Camera " + cs.SpoutName + " :";
-                Component[] components2 = _mainCamSpoutCamera.GetComponents<Component>();
-                foreach (var component in components2)
-                    complist2 = complist2 + ", " + component.GetType().Name;
-                Debug.Log(complist2);
-
 
                 spCamera.transform.SetParent(_spoutRoot.transform);
                 spCamera.transform.position = _currentCamera.transform.position;

@@ -11,21 +11,35 @@ namespace VMCSpout
 
         private Dictionary<Camera, RenderTexture> _reflectionTextures = new Dictionary<Camera, RenderTexture>();
         private Camera _reflectionCamera;
+        private Renderer _renderer;
+        private static readonly int ReflectivityId = Shader.PropertyToID("_Reflectivity");
+        private static readonly int ReflectionTexId = Shader.PropertyToID("_ReflectionTex");
         private static bool _insideRendering = false;
+        private readonly List<Camera> _removedCameras = new List<Camera>();
+        private int _lastCleanupFrame = -1;
         public float reflectivity = 0.5f; //反射強度（0.0～1.0）
 
         // カメラがこのオブジェクトを描画する直前に呼ばれる（カメラごとに実行される）
         public void OnWillRenderObject()
         {
-            var rend = GetComponent<Renderer>();
-            if (!enabled || !rend || !rend.sharedMaterial || !rend.enabled)
+            if (_insideRendering || !enabled)
+                return;
+            if (!_renderer)
+                _renderer = GetComponent<Renderer>();
+            if (!_renderer || !_renderer.enabled)
+                return;
+            var material = _renderer.sharedMaterial;
+            if (!material)
                 return;
 
             Camera cam = Camera.current;
-            if (!cam || _insideRendering)
+            if (!cam)
                 return;
 
             RemoveInvalidReflectionTextures();
+            material.SetFloat(ReflectivityId, reflectivity);
+            if (reflectivity <= 0f)
+                return;
 
             _insideRendering = true;
             try
@@ -56,8 +70,7 @@ namespace VMCSpout
                 RenderReflection();
 
                 // マテリアルに現在のカメラ用の反射テクスチャをセット
-                rend.sharedMaterial.SetFloat("_Reflectivity", reflectivity);
-                rend.sharedMaterial.SetTexture("_ReflectionTex", reflectionTexture);
+                material.SetTexture(ReflectionTexId, reflectionTexture);
             }
             finally
             {
@@ -102,20 +115,21 @@ namespace VMCSpout
 
         private void RemoveInvalidReflectionTextures()
         {
-            if (_reflectionTextures.Count == 0)
+            if (_reflectionTextures.Count == 0 || _lastCleanupFrame == Time.frameCount)
                 return;
 
-            var removeTargets = new List<Camera>();
+            _lastCleanupFrame = Time.frameCount;
+            _removedCameras.Clear();
             foreach (var pair in _reflectionTextures)
             {
                 if (pair.Key == null || pair.Value == null)
                 {
                     ReleaseReflectionTexture(pair.Value);
-                    removeTargets.Add(pair.Key);
+                    _removedCameras.Add(pair.Key);
                 }
             }
 
-            foreach (var cam in removeTargets)
+            foreach (var cam in _removedCameras)
                 _reflectionTextures.Remove(cam);
         }
 

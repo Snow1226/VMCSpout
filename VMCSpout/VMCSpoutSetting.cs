@@ -9,6 +9,12 @@ namespace VMCSpout
         [JsonProperty]
         public string MainCamSpoutName { get; set; } = "VMC Spout Main";
         [JsonProperty]
+        public int HmdResolutionPercent { get; set; } = 100;
+        [JsonProperty]
+        public bool UseHmdCamera { get; set; } = false;
+        [JsonProperty]
+        public bool HmdPrediction { get; set; } = true;
+        [JsonProperty]
         public int MainCamOutputWidth { get; set; } = 1920;
         [JsonProperty]
         public int MainCamOutputHeight { get; set; } = 1080;
