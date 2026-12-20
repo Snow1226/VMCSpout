@@ -44,6 +44,7 @@ namespace VMCSpout
                 useDynamicScale = false,
                 enableRandomWrite = true
             };
+            ClearOutput();
             addCamera.targetTexture = renderTexture;
 
             spoutSender = this.gameObject.AddComponent<SpoutSender>();
@@ -59,7 +60,7 @@ namespace VMCSpout
             _cubeObject = this.transform.GetComponentInChildren<MeshRenderer>(true).gameObject;
 
             addCamera.enabled = false;
-            spoutSender.enabled = false;
+            spoutSender.enabled = true;
             _cubeObject.SetActive(false);
             this.gameObject.SetActive(true);
         }
@@ -69,15 +70,15 @@ namespace VMCSpout
             if (!this.isActiveAndEnabled || addCamera == null)
                 return;
 
-            if (!TryReadCameraData(out _cameraData))
+            if (!TryReadCameraData(out _cameraData) || !_cameraData.CameraEnabled)
             {
-                SetOutput(false);
+                SetCameraActive(false);
                 return;
             }
 
             if (_cameraData.Position == null || _cameraData.Position.Length < 3 || _cameraData.Rotation == null || _cameraData.Rotation.Length < 4) 
             {
-                SetOutput(false);
+                SetCameraActive(false);
                 return;
             }
 
@@ -92,12 +93,12 @@ namespace VMCSpout
             if (!IsValidFloat(pos.x) || !IsValidFloat(pos.y) || !IsValidFloat(pos.z)
                 || !IsValidFloat(rot.x) || !IsValidFloat(rot.y) || !IsValidFloat(rot.z) || !IsValidFloat(rot.w)
                 || !IsValidFloat(_cameraData.Fov))
+            {
+                SetCameraActive(false);
                 return;
+            }
 
-            bool active = string.IsNullOrEmpty(_cameraData.DataVersion) || _cameraData.CameraEnabled;
-            SetOutput(active);
-            if (!active)
-                return;
+            SetCameraActive(true);
 
             if (!transform.localPosition.Equals(pos))
                 transform.localPosition = pos;
@@ -107,22 +108,28 @@ namespace VMCSpout
                 addCamera.fieldOfView = fov;
         }
 
-        private void SetOutput(bool active)
+        private void SetCameraActive(bool active)
         {
-            if (addCamera.enabled == active && spoutSender.enabled == active)
+            if (addCamera.enabled == active)
                 return;
             addCamera.enabled = active;
-            if (active)
-            {
-                addCamera.targetTexture = renderTexture;
-                spoutSender.sourceTexture = renderTexture;
-                spoutSender.enabled = true;
-            }
-            else
-            {
-                VMCSpoutStatic.DetachOutput(addCamera, spoutSender);
-            }
             _cubeObject.SetActive(active);
+            if (!active)
+                ClearOutput();
+        }
+
+        private void ClearOutput()
+        {
+            var previous = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = renderTexture;
+                GL.Clear(true, true, Color.clear);
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+            }
         }
 
         private bool TryReadCameraData(out SpoutCameraData cameraData)
