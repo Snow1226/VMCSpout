@@ -11,6 +11,8 @@ namespace VMCSpout
         [JsonProperty]
         public int HmdResolutionPercent { get; set; } = 100;
         [JsonProperty]
+        public float HmdNearClip { get; set; } = 0.08f;
+        [JsonProperty]
         public bool UseHmdCamera { get; set; } = false;
         [JsonProperty]
         public bool HmdPrediction { get; set; } = true;

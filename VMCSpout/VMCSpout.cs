@@ -17,7 +17,7 @@ namespace VMCSpout
 
     [VMCPlugin(
     Name: "VMC Spout",
-    Version: "0.4.1",
+    Version: "0.4.2",
     Author: "snow",
     Description: "Spout2 sender for VMC",
     AuthorURL: "https://twitter.com/snow_mil",
@@ -51,7 +51,6 @@ namespace VMCSpout
         private float _vsyncToPhotons;
         private float _nextHmdSearch;
         private float _nextEyeRefresh;
-        private const float HmdNearClip = 0.08f;
         private const string HmdSpoutName = "VMCSpoutHMD";
         private bool _hmdNameValid;
 
@@ -328,7 +327,8 @@ namespace VMCSpout
         private bool ConfigureEye(CVRSystem vr, EVREye side, HmdView view, float aspect)
         {
             float far = _mainCamSpoutCamera.farClipPlane;
-            var p = vr.GetProjectionMatrix(side, HmdNearClip, far);
+            float near = Mathf.Clamp(_settings.HmdNearClip, 0.01f, 1f);
+            var p = vr.GetProjectionMatrix(side, near, far);
             var eye = vr.GetEyeToHeadTransform(side);
             if (!(p.m0 > 0 && p.m5 > 0 && eye.m10 > 0))
                 return false;
@@ -337,7 +337,7 @@ namespace VMCSpout
             // convention while copying the asymmetric horizontal and vertical projection.
             float verticalFov = (Mathf.Atan((1f + p.m6) / p.m5) +
                 Mathf.Atan((1f - p.m6) / p.m5)) * Mathf.Rad2Deg;
-            var projection = Matrix4x4.Perspective(verticalFov, aspect, HmdNearClip, far);
+            var projection = Matrix4x4.Perspective(verticalFov, aspect, near, far);
             projection.SetRow(0, new Vector4(p.m0, p.m1, p.m2, p.m3));
             projection.SetRow(1, new Vector4(p.m4, p.m5, p.m6, p.m7));
 
@@ -346,6 +346,7 @@ namespace VMCSpout
             view.Rotation = Quaternion.LookRotation(new Vector3(-eye.m2, -eye.m6, eye.m10),
                 new Vector3(eye.m1, eye.m5, -eye.m9));
 
+            view.Camera.nearClipPlane = near;
             view.Camera.aspect = aspect;
             view.Camera.fieldOfView = verticalFov;
             view.Camera.projectionMatrix = projection;
@@ -373,7 +374,6 @@ namespace VMCSpout
             var camera = obj.AddComponent<Camera>();
             camera.CopyFrom(_mainCamSpoutCamera);
             camera.targetTexture = null;
-            camera.nearClipPlane = HmdNearClip;
             camera.enabled = true;
             return camera;
         }

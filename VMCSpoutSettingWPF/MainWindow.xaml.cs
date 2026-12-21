@@ -38,6 +38,7 @@ namespace VMCSpoutSettingWPF
 
             MainCameraSpoutNameTextBox.Text = _settings.MainCamSpoutName;
             HmdResolution.Value = _settings.HmdResolutionPercent;
+            HmdNearClip.Value = _settings.HmdNearClip;
             UseHmdCameraCheckBox.IsChecked = _settings.UseHmdCamera;
             PredictionCheck.IsChecked = _settings.HmdPrediction;
             MainCameraHeightTextBox.Text = _settings.MainCamOutputHeight.ToString();
@@ -61,6 +62,7 @@ namespace VMCSpoutSettingWPF
         {
             _settings.MainCamSpoutName = MainCameraSpoutNameTextBox.Text;
             _settings.HmdResolutionPercent = (int)HmdResolution.Value;
+            _settings.HmdNearClip = (float)HmdNearClip.Value;
             _settings.UseHmdCamera = UseHmdCameraCheckBox.IsChecked == true;
             _settings.HmdPrediction = PredictionCheck.IsChecked == true;
             _settings.MainCamOutputWidth = int.Parse(MainCameraWidthTextBox.Text);

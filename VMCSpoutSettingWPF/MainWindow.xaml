@@ -106,14 +106,23 @@
             <GroupBox.Header>
                 <CheckBox x:Name="UseHmdCameraCheckBox" Content="HMD Output"/>
             </GroupBox.Header>
-            <DockPanel IsEnabled="{Binding IsChecked, ElementName=UseHmdCameraCheckBox}" Margin="0,3">
-                <CheckBox x:Name="PredictionCheck" Content="HMD Prediction" Margin="0,0,30,0"/>
-                <TextBlock Text="HMD Resolution" Margin="0,0,12,0"/>
-                <TextBlock DockPanel.Dock="Right" Width="56" TextAlignment="Right"
-                           Text="{Binding Value, ElementName=HmdResolution, StringFormat={}{0:0}%}"/>
-                <Slider x:Name="HmdResolution" Minimum="50" Maximum="100" TickFrequency="5"
-                        IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
-            </DockPanel>
+            <StackPanel IsEnabled="{Binding IsChecked, ElementName=UseHmdCameraCheckBox}">
+                <DockPanel Margin="0,3">
+                    <CheckBox x:Name="PredictionCheck" Content="HMD Prediction" Margin="0,0,30,0"/>
+                    <TextBlock Text="HMD Resolution" Margin="0,0,12,0"/>
+                    <TextBlock DockPanel.Dock="Right" Width="56" TextAlignment="Right"
+                               Text="{Binding Value, ElementName=HmdResolution, StringFormat={}{0:0}%}"/>
+                    <Slider x:Name="HmdResolution" Minimum="50" Maximum="100" TickFrequency="5"
+                            IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+                </DockPanel>
+                <DockPanel Margin="0,3">
+                    <TextBlock Text="HMD Near Clip" Margin="0,0,12,0"/>
+                    <TextBlock DockPanel.Dock="Right" Width="70" TextAlignment="Right"
+                               Text="{Binding Value, ElementName=HmdNearClip, StringFormat={}{0:0.00} m}"/>
+                    <Slider x:Name="HmdNearClip" Minimum="0.01" Maximum="1" TickFrequency="0.01"
+                            SmallChange="0.01" LargeChange="0.01" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+                </DockPanel>
+            </StackPanel>
         </GroupBox>
         <DockPanel Grid.Row="2" Margin="0,14,0,7">
             <Button x:Name="CameraPlusSetupButton" DockPanel.Dock="Right" Content="CameraPlus Setup" Click="CameraPlusSetupButton_Click"/>
