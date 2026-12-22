@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Text;
+using System.Threading;
 using UnityEngine;
 
 namespace VMCSpout
@@ -24,6 +25,7 @@ namespace VMCSpout
         private Quaternion rot = Quaternion.identity;
         private float fov = 60f;
 
+        private Mutex cameraMutex;
         private MemoryMappedFile cameraDataMemoryMappedFile;
         private MemoryMappedViewAccessor cameraDataAccessor;
         private readonly CameraDataReader reader = new CameraDataReader();
@@ -70,7 +72,9 @@ namespace VMCSpout
             if (!this.isActiveAndEnabled || addCamera == null)
                 return;
 
-            if (!TryReadCameraData(out _cameraData) || !_cameraData.CameraEnabled)
+            bool received = TryReadCameraData(out var snapshot);
+            _cameraData = snapshot;
+            if (!received || !_cameraData.CameraEnabled)
             {
                 SetCameraActive(false);
                 return;
@@ -143,7 +147,30 @@ namespace VMCSpout
 
             try
             {
-                return reader.TryRead(cameraDataAccessor, out cameraData);
+                try
+                {
+                    if (!cameraMutex.WaitOne(0))
+                    {
+                        // Keep the last pose and enabled state during a concurrent publish.
+                        cameraData = _cameraData;
+                        return true;
+                    }
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Ownership transferred to us. An interrupted write has zero length.
+                }
+
+                int offset, length;
+                try
+                {
+                    reader.CopySnapshot(cameraDataAccessor, out offset, out length);
+                }
+                finally
+                {
+                    cameraMutex.ReleaseMutex();
+                }
+                return reader.TryDecode(offset, length, out cameraData);
             }
             catch (IOException)
             {
@@ -169,6 +196,7 @@ namespace VMCSpout
             try
             {
                 cameraDataMemoryMappedFile = MemoryMappedFile.OpenExisting(memoryMapName, MemoryMappedFileRights.Read);
+                cameraMutex = new Mutex(false, "VMCSpout.Mutex." + memoryMapName);
                 cameraDataAccessor = cameraDataMemoryMappedFile.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
                 return true;
             }
@@ -186,6 +214,8 @@ namespace VMCSpout
 
         private void ReleaseMemoryMap()
         {
+            cameraMutex?.Dispose();
+            cameraMutex = null;
             if (cameraDataAccessor != null)
             {
                 cameraDataAccessor.Dispose();
@@ -237,13 +267,12 @@ namespace VMCSpout
         private SpoutCameraData cached;
         private bool valid;
 
-        internal bool TryRead(MemoryMappedViewAccessor accessor, out SpoutCameraData data)
+        internal void CopySnapshot(MemoryMappedViewAccessor accessor, out int offset, out int length)
         {
-            data = default(SpoutCameraData);
             int capacity = checked((int)accessor.Capacity);
             int count = accessor.ReadArray(0, buffer, 0, Math.Min(512, capacity));
-            int length = count >= 4 ? BitConverter.ToInt32(buffer, 0) : 0;
-            int offset = 0;
+            length = count >= 4 ? BitConverter.ToInt32(buffer, 0) : 0;
+            offset = 0;
             if (length > 0 && length <= capacity - 4)
             {
                 offset = 4;
@@ -271,6 +300,11 @@ namespace VMCSpout
                 }
             }
 
+        }
+
+        internal bool TryDecode(int offset, int length, out SpoutCameraData data)
+        {
+            data = default(SpoutCameraData);
             if (length == 0)
                 return false;
 
