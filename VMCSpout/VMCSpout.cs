@@ -44,6 +44,9 @@ namespace VMCSpout
         private readonly HmdView _left = new HmdView();
         private readonly HmdView _right = new HmdView();
         private GameObject _hmdRoot;
+        private AudioListener _hmdListener;
+        private readonly List<AudioListener> _suspendedListeners = new List<AudioListener>();
+        private float? _previousVolume;
         private RenderTexture _stereoTexture;
         private SpoutSender _hmdSpoutSender;
         private readonly TrackedDevicePose_t[] _headPose = new TrackedDevicePose_t[1];
@@ -143,6 +146,8 @@ namespace VMCSpout
             }
 
             GetHeadPose(hmd, out var position, out var rotation);
+            // The listener follows the head without either eye's offset or cant.
+            SetTrackedPose(_hmdListener.transform, hmd.parent, position, rotation);
             UpdateEyePose(_left, hmd, position, rotation);
             UpdateEyePose(_right, hmd, position, rotation);
             if (!_hmdRoot.activeSelf)
@@ -150,6 +155,7 @@ namespace VMCSpout
                 _left.Camera.targetTexture = _left.Texture;
                 _right.Camera.targetTexture = _right.Texture;
                 _hmdSpoutSender.sourceTexture = _stereoTexture;
+                StartHmdAudio();
                 _hmdSpoutSender.enabled = true;
                 _hmdRoot.SetActive(true);
             }
@@ -233,33 +239,55 @@ namespace VMCSpout
             WriteEyeRotation(view, rotation * view.Rotation);
             // VMC stores standing-space poses under the calibrated tracking parent.
             // Replace only the local head pose, never mutate the avatar's tracking point.
-            var parent = hmd.parent;
             var localEye = position + rotation * Vector3.Scale(hmd.localScale, view.Position);
-            var eyeWorld = parent != null ? parent.TransformPoint(localEye) : localEye;
-            var eyeRotation = (parent != null ? parent.rotation * rotation : rotation) * view.Rotation;
-            var cameraTransform = view.Camera.transform;
+            SetTrackedPose(view.Camera.transform, hmd.parent, localEye, rotation * view.Rotation);
+        }
+
+        private void SetTrackedPose(Transform target, Transform parent, Vector3 position, Quaternion rotation)
+        {
+            var worldPosition = parent != null ? parent.TransformPoint(position) : position;
+            var worldRotation = parent != null ? parent.rotation * rotation : rotation;
             var trackerRoot = _thisScaleObject != null ? _thisScaleObject.TargetTransform : null;
             if (trackerRoot != null)
             {
                 // Express the complete eye pose in tracker space so ScaleSync applies
                 // the same correction to the head position and the eye offset.
-                cameraTransform.localPosition = trackerRoot.InverseTransformPoint(eyeWorld);
-                cameraTransform.localRotation = Quaternion.Inverse(trackerRoot.rotation) * eyeRotation;
+                target.localPosition = trackerRoot.InverseTransformPoint(worldPosition);
+                target.localRotation = Quaternion.Inverse(trackerRoot.rotation) * worldRotation;
             }
             else
             {
-                cameraTransform.SetPositionAndRotation(eyeWorld, eyeRotation);
+                target.SetPositionAndRotation(worldPosition, worldRotation);
             }
+        }
+
+        private void StartHmdAudio()
+        {
+            if (_previousVolume.HasValue) return;
+            _previousVolume = AudioListener.volume;
+            foreach (var listener in FindObjectsOfType<AudioListener>())
+            {
+                if (!listener.isActiveAndEnabled || listener == _hmdListener) continue;
+                _suspendedListeners.Add(listener);
+                listener.enabled = false;
+            }
+            AudioListener.volume = Mathf.Clamp01(_settings.HmdAudioVolume);
         }
 
         private void StopHmdOutput()
         {
-            if (_hmdRoot == null || !_hmdRoot.activeSelf)
-                return;
-
-            VMCSpoutStatic.DetachOutput(_left.Camera, _hmdSpoutSender);
-            VMCSpoutStatic.DetachOutput(_right.Camera, null);
-            _hmdRoot.SetActive(false);
+            if (_hmdRoot != null && _hmdRoot.activeSelf)
+            {
+                VMCSpoutStatic.DetachOutput(_left.Camera, _hmdSpoutSender);
+                VMCSpoutStatic.DetachOutput(_right.Camera, null);
+                _hmdRoot.SetActive(false);
+            }
+            if (!_previousVolume.HasValue) return;
+            AudioListener.volume = _previousVolume.Value;
+            _previousVolume = null;
+            foreach (var listener in _suspendedListeners)
+                if (listener != null) listener.enabled = true;
+            _suspendedListeners.Clear();
         }
 
         private bool TryRefreshStereo()
@@ -360,6 +388,9 @@ namespace VMCSpout
             _hmdRoot = new GameObject("VMCSpoutHMD");
             _hmdRoot.SetActive(false);
             _hmdRoot.transform.SetParent(_spoutRoot.transform, false);
+            var head = new GameObject("Head");
+            head.transform.SetParent(_hmdRoot.transform, false);
+            _hmdListener = head.AddComponent<AudioListener>();
             _left.Camera = CreateEyeCamera("Left");
             _right.Camera = CreateEyeCamera("Right");
             _hmdSpoutSender = _hmdRoot.AddComponent<SpoutSender>();
@@ -379,6 +410,11 @@ namespace VMCSpout
             camera.targetTexture = null;
             camera.enabled = true;
             return camera;
+        }
+
+        private void OnDisable()
+        {
+            StopHmdOutput();
         }
 
         private void OnDestroy()
@@ -474,6 +510,7 @@ namespace VMCSpout
             _left.Camera = null;
             _right.Camera = null;
             _hmdRoot = null;
+            _hmdListener = null;
             _hmdSpoutSender = null;
             _nextHmdSearch = 0f;
             VMCSpoutStatic.DetachOutput(_mainCamSpoutCamera, _spoutSender);

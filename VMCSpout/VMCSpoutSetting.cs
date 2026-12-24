@@ -13,6 +13,8 @@ namespace VMCSpout
         [JsonProperty]
         public float HmdNearClip { get; set; } = 0.08f;
         [JsonProperty]
+        public float HmdAudioVolume { get; set; } = 0.3f;
+        [JsonProperty]
         public bool UseHmdCamera { get; set; } = false;
         [JsonProperty]
         public bool HmdPrediction { get; set; } = true;

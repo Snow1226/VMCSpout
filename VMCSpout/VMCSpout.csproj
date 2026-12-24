@@ -63,6 +63,10 @@
       <HintPath>$(VMCDirectory)\VirtualMotionCapture_Data\Managed\UnityEngine.AssetBundleModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(VMCDirectory)\VirtualMotionCapture_Data\Managed\UnityEngine.AudioModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="UnityEngine.AnimationModule">
       <HintPath>$(VMCDirectory)\VirtualMotionCapture_Data\Managed\UnityEngine.AnimationModule.dll</HintPath>
       <Private>False</Private>
