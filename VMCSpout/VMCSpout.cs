@@ -17,7 +17,7 @@ namespace VMCSpout
 
     [VMCPlugin(
     Name: "VMC Spout",
-    Version: "0.4.3",
+    Version: "0.5.0",
     Author: "snow",
     Description: "Spout2 sender for VMC",
     AuthorURL: "https://twitter.com/snow_mil",
@@ -52,6 +52,8 @@ namespace VMCSpout
         private float _nextHmdSearch;
         private float _nextEyeRefresh;
         private const string HmdSpoutName = "VMCSpoutHMD";
+        private static readonly int AvatarAndMirrorMask =
+            (1 << VMCSpoutStatic.AvatarLayer) | (1 << VMCSpoutStatic.MirrorLayer);
         private bool _hmdNameValid;
 
         private VMCSpoutSetting _settings = new VMCSpoutSetting();
@@ -373,6 +375,7 @@ namespace VMCSpout
             obj.transform.SetParent(_hmdRoot.transform, false);
             var camera = obj.AddComponent<Camera>();
             camera.CopyFrom(_mainCamSpoutCamera);
+            camera.cullingMask = AvatarAndMirrorMask | (1 << VMCSpoutStatic.UILayer);
             camera.targetTexture = null;
             camera.enabled = true;
             return camera;
@@ -579,7 +582,7 @@ namespace VMCSpout
                     _mirrorObject = GameObject.CreatePrimitive(PrimitiveType.Plane);
                     _mirrorMaterial = new Material(VMCSpoutStatic.shaders["Custom/MirrorPlane"]);
                     _mirrorObject.GetComponent<Renderer>().sharedMaterial = _mirrorMaterial;
-                    _mirrorObject.layer = VMCSpoutStatic.AvatarLayer;
+                    _mirrorObject.layer = VMCSpoutStatic.MirrorLayer;
                     mirror = _mirrorObject.AddComponent<MirrorPlane>();
                     mirror.textureSize = _settings.MirrorResolution;
                     mirror.reflectivity = _settings.MirrorIntensity;
@@ -663,7 +666,7 @@ namespace VMCSpout
 
             _mainCamSpoutCamera.clearFlags = CameraClearFlags.SolidColor;
             _mainCamSpoutCamera.backgroundColor = new Color(0, 0, 0, 0);
-            _mainCamSpoutCamera.cullingMask = 1 << VMCSpoutStatic.AvatarLayer;
+            _mainCamSpoutCamera.cullingMask = AvatarAndMirrorMask;
             _mainCamSpoutCamera.stereoTargetEye = StereoTargetEyeMask.None;
             _mainCamSpoutCamera.depth = -1;
             _mainCamSpoutCamera.nearClipPlane = 0.01f;
@@ -706,7 +709,7 @@ namespace VMCSpout
 
                 spCamera.clearFlags = CameraClearFlags.SolidColor;
                 spCamera.backgroundColor = new Color(0, 0, 0, 0);
-                spCamera.cullingMask = 1 << VMCSpoutStatic.AvatarLayer;
+                spCamera.cullingMask = AvatarAndMirrorMask;
                 spCamera.stereoTargetEye = StereoTargetEyeMask.None;
                 spCamera.depth = -1;
                 spCamera.nearClipPlane = 0.01f;

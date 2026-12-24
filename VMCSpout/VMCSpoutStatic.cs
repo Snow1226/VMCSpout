@@ -8,6 +8,8 @@ namespace VMCSpout
     public static class VMCSpoutStatic
     {
         public static readonly int AvatarLayer = 3;
+        public static readonly int UILayer = 5;
+        public static readonly int MirrorLayer = 18;
         public static Dictionary<string, Shader> shaders = new Dictionary<string, Shader>();
 
         // KlakSpout は送信用の内部バッファを公開しておらず、OnDisable で破棄する。

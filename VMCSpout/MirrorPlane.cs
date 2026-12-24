@@ -17,6 +17,14 @@ namespace VMCSpout
         private static bool _insideRendering = false;
         private readonly List<Camera> _removedCameras = new List<Camera>();
         private int _lastCleanupFrame = -1;
+
+        // Main and Spout cameras can share a view. Never reuse across frames or stereo eyes with different matrices.
+        private struct ReflectionView
+        {
+            public Matrix4x4 View, Projection;
+            public RenderTexture Texture;
+        }
+        private readonly List<ReflectionView> _views = new List<ReflectionView>(8);
         public float reflectivity = 0.5f; //反射強度（0.0～1.0）
 
         // カメラがこのオブジェクトを描画する直前に呼ばれる（カメラごとに実行される）
@@ -44,7 +52,6 @@ namespace VMCSpout
             _insideRendering = true;
             try
             {
-                RenderTexture reflectionTexture = GetReflectionTexture(cam);
                 CreateReflectionCamera(cam);
 
                 Vector3 pos = transform.position;
@@ -59,15 +66,32 @@ namespace VMCSpout
                 Matrix4x4 reflection = Matrix4x4.zero;
                 CalculateReflectionMatrix(ref reflection, reflectionPlane);
 
-                _reflectionCamera.worldToCameraMatrix = cam.worldToCameraMatrix * reflection;
+                var view = cam.worldToCameraMatrix * reflection;
+                _reflectionCamera.worldToCameraMatrix = view;
 
                 Vector4 clipPlane = CameraSpacePlane(_reflectionCamera, pos, normal, 1.0f);
-                _reflectionCamera.projectionMatrix = cam.CalculateObliqueMatrix(clipPlane);
+                var projection = cam.CalculateObliqueMatrix(clipPlane);
+                foreach (var cached in _views)
+                {
+                    if (cached.View.Equals(view) && cached.Projection.Equals(projection) &&
+                        cached.Texture != null && cached.Texture.width == textureSize && cached.Texture.IsCreated())
+                    {
+                        material.SetTexture(ReflectionTexId, cached.Texture);
+                        return;
+                    }
+                }
+
+                var reflectionTexture = GetReflectionTexture(cam);
+                _reflectionCamera.projectionMatrix = projection;
 
                 _reflectionCamera.cullingMask = 1 << VMCSpoutStatic.AvatarLayer; // 反射対象のレイヤーのみ描画
+                for (int i = _views.Count - 1; i >= 0; i--)
+                    if (_views[i].Texture == reflectionTexture)
+                        _views.RemoveAt(i);
                 _reflectionCamera.targetTexture = reflectionTexture;
 
                 RenderReflection();
+                _views.Add(new ReflectionView { View = view, Projection = projection, Texture = reflectionTexture });
 
                 // マテリアルに現在のカメラ用の反射テクスチャをセット
                 material.SetTexture(ReflectionTexId, reflectionTexture);
@@ -115,10 +139,11 @@ namespace VMCSpout
 
         private void RemoveInvalidReflectionTextures()
         {
-            if (_reflectionTextures.Count == 0 || _lastCleanupFrame == Time.frameCount)
+            if (_lastCleanupFrame == Time.frameCount)
                 return;
 
             _lastCleanupFrame = Time.frameCount;
+            _views.Clear();
             _removedCameras.Clear();
             foreach (var pair in _reflectionTextures)
             {
@@ -209,6 +234,7 @@ namespace VMCSpout
             foreach (var rt in _reflectionTextures.Values)
                 ReleaseReflectionTexture(rt);
             _reflectionTextures.Clear();
+            _views.Clear();
 
             if (_reflectionCamera != null)
             {
